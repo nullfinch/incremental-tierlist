@@ -45,7 +45,7 @@ input,textarea{background:#161927;color:white;border:1px solid #49516b;border-ra
       <label class="badge-toggle"><input id="showScoreBadges" type="checkbox" checked> Show score badges</label>
       <div class="ranking-actions">
         <button id="reset" class="red">Reset List</button>
-        <button id="loadPreset" disabled>Load miserable_duck's Rankings</button>
+        <button id="loadPreset" disabled>Load Miserabled Duck's Rankings</button>
       </div>
       <button id="csv">Export CSV</button><button id="png">Export PNG</button>
       <button id="json" title="Save your rankings as a JSON file">Save</button><button id="import" title="Load rankings from a JSON file">Load</button>
@@ -77,11 +77,14 @@ const COLORS = {SS:'#d1b8ff',S:'#ffb7a5',A:'#ffd09a',B:'#ffe3a0',C:'#fff2b0',D:'
 const THOUSANDS = new Intl.NumberFormat('en-US', {maximumFractionDigits:1});
 const TITLE_ORDER = new Intl.Collator('en', {sensitivity:'base', numeric:true});
 const STORAGE_KEY = 'incremental-tierlist:v3';
+const OWNER_PREFERENCES_KEY = STORAGE_KEY + ':owner-preferences';
 const $ = id => document.getElementById(id);
 const byId = new Map(), tiles = new Map(), lanes = new Map();
 let games = [], placements = {}, groups = new Map(), search = '', selected = null;
 let drag = null, frame = 0, previousFrame = 0, suppressClickUntil = 0;
-let pendingSave = false, searchFrame = 0, returnFocus = null;
+let searchFrame = 0, returnFocus = null;
+let localOwner = false, ownerRevision = null;
+let pendingOwnerSave = false, savingOwner = false, ownerSaveConflict = false;
 let showScoreBadges = true;
 let unrankedMinimized = false, ownerPreset = null;
 const slot = document.createElement('div');
@@ -122,17 +125,69 @@ function personalSnapshot() {
     return [g.id, {tier:p.tier,order:p.order,played:p.played,note:p.note}];
   }));
 }
-function persist() {
-  pendingSave = false;
+function persistBrowser() {
+  const preferences = {version:3, showScoreBadges, unrankedMinimized};
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify({version:3, showScoreBadges, unrankedMinimized, placements:personalSnapshot()}));
-    notify('');
+    if (localOwner) {
+      localStorage.setItem(OWNER_PREFERENCES_KEY, JSON.stringify(preferences));
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({...preferences, placements:personalSnapshot()}));
+      notify('');
+    }
   } catch (error) {
-    notify('Browser storage is unavailable or full. Use Save to keep your changes.');
+    notify(localOwner ? 'Could not save display preferences in this browser.' :
+      'Browser storage is unavailable or full. Use Save to keep your changes.');
   }
 }
-function save() { pendingSave = true; persist(); }
-window.addEventListener('pagehide', () => { if (pendingSave) persist(); });
+function warnUnsaved(event) {
+  event.preventDefault();
+  event.returnValue = '';
+}
+async function saveOwner() {
+  if (savingOwner || ownerSaveConflict || !pendingOwnerSave) return;
+  savingOwner = true;
+  notify('Saving local rankings…');
+  try {
+    while (pendingOwnerSave) {
+      pendingOwnerSave = false;
+      const response = await fetch('/api/save', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({revision:ownerRevision, placements:personalSnapshot()})
+      });
+      if (!response.ok) {
+        ownerSaveConflict = response.status === 409;
+        throw Error('Could not save rankings');
+      }
+      ownerRevision = (await response.json()).revision;
+    }
+    window.removeEventListener('beforeunload', warnUnsaved);
+    notify('Local rankings saved.');
+  } catch (error) {
+    pendingOwnerSave = true;
+    notify(ownerSaveConflict ?
+      'Another tab saved newer rankings. Download a backup with Save, then reload.' :
+      'Local autosave failed. Save downloads a backup and retries autosave.');
+  } finally {
+    savingOwner = false;
+  }
+}
+function save() {
+  if (!localOwner) return persistBrowser();
+  pendingOwnerSave = true;
+  window.addEventListener('beforeunload', warnUnsaved);
+  void saveOwner();
+}
+
+function readBrowserSave(key) {
+  try {
+    const raw = localStorage.getItem(key);
+    const saved = raw ? JSON.parse(raw) : null;
+    return saved?.version === 3 ? saved : null;
+  } catch (error) {
+    notify('Could not read browser storage. Your list can still be exported.');
+    return null;
+  }
+}
 
 function galaxyHours(hours) { return THOUSANDS.format(Number(hours)/1000)+'k'; }
 function cardMetrics(p) {
@@ -224,7 +279,7 @@ function setUnrankedMinimized(minimized,savePreference=true){
   $('board').classList.toggle('unranked-minimized',minimized);
   $('toggleUnranked').textContent=minimized?'Expand':'Minimize';
   $('toggleUnranked').setAttribute('aria-expanded',String(!minimized));
-  if(savePreference)save();
+  if(savePreference)persistBrowser();
 }
 function draw() {
   regroup();
@@ -388,13 +443,16 @@ function openModal(id) {
 function closeModal(){$('overlay').hidden=true;selected=null;if(returnFocus?.isConnected)returnFocus.focus();}
 function saveModal(){if(!selected)return;const id=selected,p=placements[id],tier=$('modalTiers').querySelector('.selected').dataset.tier;p.played=$('modalPlayed').checked;p.note=$('modalNote').value.trim();closeModal();if(tier!==p.tier)moveGame(id,tier,null);else save();}
 function download(name,content,type){const url=URL.createObjectURL(new Blob([content],{type})),a=el('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),3000);}
-function exportJSON(){download('my_incremental_tierlist.json',JSON.stringify({version:3,created:new Date().toISOString(),placements:personalSnapshot()},null,2),'application/json');}
+function exportJSON(){
+  download('my_incremental_tierlist.json',JSON.stringify({version:3,created:new Date().toISOString(),placements:personalSnapshot()},null,2),'application/json');
+  if (localOwner) void saveOwner();
+}
 function escapeCSV(value){const text=String(value??'');return /[",\r\n]/.test(text)?'"'+text.replace(/"/g,'""')+'"':text;}
 function exportCSV(){const rows=[['Game','Tier','Played','Steam positive %','Steam review count','Galaxy score / 5','Galaxy ratings','Galaxy total hours','IncrementalDB upvotes','itch.io score / 5','itch.io ratings','Apple score / 5 (US)','Apple ratings (US)','Google Play score / 5 (US)','Google Play ratings (US)','Notes']];for(const t of RANKED_TIERS)for(const g of ordered(t)){const p=placements[g.id];rows.push([g.name,t,p.played?'Yes':'No',p.reviews,p.review_count,p.galaxy_score,p.galaxy_votes,p.galaxy_hours,p.incrementaldb_upvotes,p.itch_score,p.itch_votes,p.apple_score,p.apple_votes,p.google_score,p.google_votes,p.note]);}download('my_incremental_tierlist.csv',rows.map(r=>r.map(escapeCSV).join(',')).join('\r\n'),'text/csv;charset=utf-8');}
 function resetList(){if(!confirm('Save your list first if you want to keep it. Reset will unrank every game and clear your notes and played markers. Continue?'))return;games.forEach((g,i)=>Object.assign(placements[g.id],{tier:'?',order:i,played:false,note:''}));search='';$('search').value='';draw();save();}
 function loadOwnerRankings(){
   if(!ownerPreset?.placements)return;
-  if(!confirm("Save your list first if you want to keep it. Loading miserable_duck's rankings will replace your tiers and ordering. Continue?"))return;
+  if(!confirm("Save your list first if you want to keep it. Loading Miserabled Duck's Rankings will replace your tiers and ordering. Continue?"))return;
   games.forEach((g,i)=>{const preset=ownerPreset.placements[g.id];Object.assign(placements[g.id],{
     tier:TIERS.includes(preset?.tier)?preset.tier:'?',order:Number.isFinite(preset?.order)?preset.order:i
   });});
@@ -423,20 +481,34 @@ async function exportPNG(){const button=$('png');button.disabled=true;button.tex
 
 async function init(){try{
   const source=document.documentElement.dataset.source;
-  const response=await fetch(source,{cache:'no-cache'});if(!response.ok)throw Error('Could not load game data.');
-  const data=await response.json();games=data.games.map(g=>({...g,searchName:g.name.toLowerCase()}));
+  const response=await fetch(source,{cache:'no-cache'});
+  if(!response.ok) {
+    const error = await response.json().catch(() => null);
+    throw Error(error?.error || 'Could not load game data.');
+  }
+  const data=await response.json();
+  games=data.games.map(g=>({...g,searchName:g.name.toLowerCase()}));
   games.slice().sort((a,b)=>TITLE_ORDER.compare(a.name,b.name)).forEach((g,i)=>{g.alphabeticalOrder=i;});
   ownerPreset=data.presets?.miserable_duck||null;$('loadPreset').disabled=!ownerPreset?.placements;
-  let saved=null;try{const raw=localStorage.getItem(STORAGE_KEY);if(raw){const parsed=JSON.parse(raw);if(parsed.version===3&&parsed.placements&&typeof parsed.placements==='object'){saved=parsed.placements;if(typeof parsed.showScoreBadges==='boolean')showScoreBadges=parsed.showScoreBadges;if(typeof parsed.unrankedMinimized==='boolean')unrankedMinimized=parsed.unrankedMinimized;}}}catch(error){notify('Could not read browser storage. Your list can still be exported.');}
+  localOwner = 'ownerSave' in data;
+  ownerRevision = data.ownerSave?.revision ?? null;
+  const browserSave = ownerRevision === null ? readBrowserSave(STORAGE_KEY) : null;
+  const preferences = (localOwner && readBrowserSave(OWNER_PREFERENCES_KEY)) || browserSave;
+  if(typeof preferences?.showScoreBadges==='boolean')showScoreBadges=preferences.showScoreBadges;
+  if(typeof preferences?.unrankedMinimized==='boolean')unrankedMinimized=preferences.unrankedMinimized;
+  const legacy = browserSave?.placements;
+  const migrate = localOwner && ownerRevision === null && games.some(g => TIERS.includes(legacy?.[g.id]?.tier));
+  const saved = localOwner ? (data.ownerSave?.placements ?? (migrate ? legacy : ownerPreset?.placements)) : legacy;
   $('showScoreBadges').checked=showScoreBadges;document.body.classList.toggle('hide-score-badges',!showScoreBadges);
   games.forEach((g,i)=>{byId.set(g.id,g);const seed=data.placements?.[g.id]||{};const fallback={tier:'?',order:i,played:false,note:''};placements[g.id]={...seed,...cleanPersonal(saved?.[g.id],fallback)};});
   buildBoard();draw();
-  persist();
-}catch(error){notify(error.message+' Serve the site over HTTP rather than opening index.html directly.');}}
+  if(migrate){persistBrowser();save();}
+  else if(!localOwner)persistBrowser();
+}catch(error){notify(location.protocol === 'file:' ? 'Serve the site over HTTP to load the game data.' : error.message);}}
 $('search').addEventListener('input',e=>{search=e.target.value.trim().toLowerCase();if(!searchFrame)searchFrame=requestAnimationFrame(()=>{searchFrame=0;draw();});});
 $('csv').onclick=exportCSV;$('json').onclick=exportJSON;$('png').onclick=exportPNG;$('reset').onclick=resetList;
 $('loadPreset').onclick=loadOwnerRankings;
-$('showScoreBadges').onchange=e=>{showScoreBadges=e.target.checked;document.body.classList.toggle('hide-score-badges',!showScoreBadges);save();};
+$('showScoreBadges').onchange=e=>{showScoreBadges=e.target.checked;document.body.classList.toggle('hide-score-badges',!showScoreBadges);persistBrowser();};
 $('import').onclick=()=>$('importFile').click();$('importFile').onchange=e=>{if(e.target.files[0])importBackup(e.target.files[0]);};
 $('modalClose').onclick=closeModal;$('modalSave').onclick=saveModal;
 $('overlay').onclick=e=>{if(e.target===$('overlay'))closeModal();};
@@ -444,7 +516,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){finishDrag();if(!$('overlay').hidden)closeModal();}
   if(e.key==='Tab'&&!$('overlay').hidden){const items=Array.from($('overlay').querySelectorAll('button,input,textarea,a[href]')),first=items[0],last=items[items.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}}
 });
-window.addEventListener('storage',e=>{if(e.key===STORAGE_KEY)notify('This list changed in another tab. Reload to load its saved rankings.');});
+window.addEventListener('storage',e=>{if(!localOwner&&e.key===STORAGE_KEY)notify('This list changed in another tab. Reload to load its saved rankings.');});
 const header=document.querySelector('header');
 const updateHeaderHeight=()=>document.documentElement.style.setProperty('--header-height',header.getBoundingClientRect().height+'px');
 updateHeaderHeight();new ResizeObserver(updateHeaderHeight).observe(header);
