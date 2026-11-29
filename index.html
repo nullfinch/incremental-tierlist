@@ -23,6 +23,14 @@ input,textarea{background:#161927;color:white;border:1px solid #49516b;border-ra
 .ranking-actions{display:flex;justify-content:center;align-items:center;gap:6px;flex:0 0 auto}.actions{gap:8px}.actions button{white-space:nowrap;padding:8px 10px;font-size:13px}#search{width:clamp(138px,13.8vw,207px)}
 @media(max-width:800px){.actions{gap:6px}.actions button{padding:7px 8px;font-size:12px}#search{width:100%}}
 @media(max-width:480px){.ranking-actions{flex-wrap:wrap;justify-content:flex-start;flex:1 1 100%}}
+.compare-control{display:flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
+.compare-control select{font:inherit;color:inherit;background:#272c3e;border:1px solid #46506b;border-radius:8px;padding:7px}
+.compare-control select:focus-visible{outline:2px solid #baadff;outline-offset:3px}
+.tile[data-comparison=agree]{--comparison-color:#6ded9e;--comparison-background:#123623}
+.tile[data-comparison=higher]{--comparison-color:#9dd8ff;--comparison-background:#112c48}
+.tile[data-comparison=lower]{--comparison-color:#ff8a91;--comparison-background:#4a1920}
+.tile[data-comparison]::after{content:'';position:absolute;inset:0;border:2px solid var(--comparison-color);border-radius:6px;pointer-events:none}
+.comparison-badge{position:absolute;left:4px;bottom:24px;padding:1px 5px;border-radius:4px;background:var(--comparison-background);color:var(--comparison-color);font-size:19px;line-height:1.1;font-weight:800;white-space:nowrap}
 #board{display:grid;grid-template-columns:minmax(0,1fr) var(--unranked-width);align-items:start;gap:16px}.ranked-board{min-width:0}
 #board.unranked-minimized{grid-template-columns:minmax(0,1fr) 90px}
 .tile,.drop-slot{width:var(--tile-width);height:var(--tile-height)}.tier-cards{gap:var(--tile-gap);padding:var(--card-pad)}
@@ -46,7 +54,15 @@ input,textarea{background:#161927;color:white;border:1px solid #49516b;border-ra
       <div class="ranking-actions">
         <button id="reset" class="red">Reset List</button>
         <button id="loadPreset" disabled>Load Miserabled Duck's Rankings</button>
+        <button id="loadRoachPreset" disabled>Load The Roach Zone's Rankings</button>
       </div>
+      <label class="compare-control">Compare My Ranking
+        <select id="comparePreset" disabled>
+          <option value="">Off</option>
+          <option value="miserable_duck">Miserabled Duck</option>
+          <option value="roach_zone">The Roach Zone</option>
+        </select>
+      </label>
       <button id="csv">Export CSV</button><button id="png">Export PNG</button>
       <button id="json" title="Save your rankings as a JSON file">Save</button><button id="import" title="Load rankings from a JSON file">Load</button>
       <input id="importFile" type="file" accept=".json,application/json" hidden>
@@ -86,7 +102,9 @@ let searchFrame = 0, returnFocus = null;
 let localOwner = false, ownerRevision = null;
 let pendingOwnerSave = false, savingOwner = false, ownerSaveConflict = false;
 let showScoreBadges = true;
-let unrankedMinimized = false, ownerPreset = null;
+let unrankedMinimized = false, ownerPreset = null, roachPreset = null;
+let comparisonPreset = null;
+const comparisonBadges = new WeakMap();
 const slot = document.createElement('div');
 slot.className = 'drop-slot';
 slot.setAttribute('aria-hidden', 'true');
@@ -229,6 +247,7 @@ function makeTile(game) {
   image.addEventListener('error', () => {image.hidden=true;});
   node.append(image,el('div','name',game.name));
   node.append(cardMetrics(placements[game.id]));
+  updateComparison(game.id, node);
   node.addEventListener('mouseenter', e => showTip(e,game));
   node.addEventListener('mousemove', moveTip);
   node.addEventListener('mouseleave', hideTip);
@@ -237,6 +256,40 @@ function makeTile(game) {
   node.addEventListener('dragstart', e => beginDrag(e,game,node));
   node.addEventListener('dragend', finishDrag);
   return node;
+}
+function updateComparison(id, node) {
+  if (!node) return;
+  const tier = placements[id].tier;
+  const referenceTier = comparisonPreset?.placements[id]?.tier;
+  const comparable = tier !== '?' && referenceTier && referenceTier !== '?';
+  let badge = comparisonBadges.get(node);
+  if (!comparable) {
+    if (badge && !badge.hidden) {
+      badge.hidden = true;
+      delete node.dataset.comparison;
+      node.setAttribute('aria-label', `${byId.get(id).name}; click to choose a tier`);
+    }
+    return;
+  }
+  if (!badge) {
+    badge = el('span', 'comparison-badge');
+    badge.setAttribute('aria-hidden', 'true');
+    comparisonBadges.set(node, badge);
+    node.append(badge);
+  }
+  const difference = TIERS.indexOf(referenceTier) - TIERS.indexOf(tier);
+  const status = difference === 0 ? 'agree' : difference < 0 ? 'higher' : 'lower';
+  const symbol = status === 'agree' ? '✓' : status === 'higher' ? '↑' : '↓';
+  const result = status === 'agree' ? 'Same tier' : status === 'higher' ? 'Preset ranks it higher' : 'Preset ranks it lower';
+  const description = `${result}: your tier ${tier}, ${comparisonPreset.label} tier ${referenceTier}`;
+  badge.hidden = false;
+  badge.textContent = `${symbol} ${referenceTier}`;
+  badge.title = description;
+  node.dataset.comparison = status;
+  node.setAttribute('aria-label', `${byId.get(id).name}; ${description}; click to choose a tier`);
+}
+function refreshComparison() {
+  for (const [id, node] of tiles) updateComparison(id, node);
 }
 function buildBoard() {
   const ranked=el('div','ranked-board');
@@ -315,6 +368,7 @@ function moveGame(id,tier,beforeId) {
   from.forEach((g,i)=>{placements[g.id].order=i;});
   to.forEach((g,i)=>{placements[g.id].order=i;});
   placements[id].tier=tier;
+  if (comparisonPreset) updateComparison(id, tiles.get(id));
   draw(); save();
 }
 
@@ -415,6 +469,8 @@ window.addEventListener('blur',finishDrag);
 function showTip(e,g) {
   if(drag) return;
   const tt=$('tooltip'),p=placements[g.id]; tt.replaceChildren(el('div','tttitle',g.name));
+  const comparison = comparisonBadges.get(tiles.get(g.id));
+  if (comparison && !comparison.hidden) tt.append(el('div','ttmuted',comparison.title));
   for(const line of statLines(p))tt.append(el('div','ttmuted',line));
   if(p.note)tt.append(el('div','ttnotes','Your note: '+p.note));
   if(p.checked_at)tt.append(el('div','ttmuted','Stats checked '+new Date(p.checked_at).toLocaleDateString()));
@@ -449,16 +505,21 @@ function exportJSON(){
 }
 function escapeCSV(value){const text=String(value??'');return /[",\r\n]/.test(text)?'"'+text.replace(/"/g,'""')+'"':text;}
 function exportCSV(){const rows=[['Game','Tier','Played','Steam positive %','Steam review count','Galaxy score / 5','Galaxy ratings','Galaxy total hours','IncrementalDB upvotes','itch.io score / 5','itch.io ratings','Apple score / 5 (US)','Apple ratings (US)','Google Play score / 5 (US)','Google Play ratings (US)','Notes']];for(const t of RANKED_TIERS)for(const g of ordered(t)){const p=placements[g.id];rows.push([g.name,t,p.played?'Yes':'No',p.reviews,p.review_count,p.galaxy_score,p.galaxy_votes,p.galaxy_hours,p.incrementaldb_upvotes,p.itch_score,p.itch_votes,p.apple_score,p.apple_votes,p.google_score,p.google_votes,p.note]);}download('my_incremental_tierlist.csv',rows.map(r=>r.map(escapeCSV).join(',')).join('\r\n'),'text/csv;charset=utf-8');}
-function resetList(){if(!confirm('Save your list first if you want to keep it. Reset will unrank every game and clear your notes and played markers. Continue?'))return;games.forEach((g,i)=>Object.assign(placements[g.id],{tier:'?',order:i,played:false,note:''}));search='';$('search').value='';draw();save();}
-function loadOwnerRankings(){
-  if(!ownerPreset?.placements)return;
-  if(!confirm("Save your list first if you want to keep it. Loading Miserabled Duck's Rankings will replace your tiers and ordering. Continue?"))return;
-  games.forEach((g,i)=>{const preset=ownerPreset.placements[g.id];Object.assign(placements[g.id],{
+function applyRankingChanges() {
+  if (comparisonPreset) refreshComparison();
+  draw();
+  save();
+}
+function resetList(){if(!confirm('Save your list first if you want to keep it. Reset will unrank every game and clear your notes and played markers. Continue?'))return;games.forEach((g,i)=>Object.assign(placements[g.id],{tier:'?',order:i,played:false,note:''}));search='';$('search').value='';applyRankingChanges();}
+function loadRankings(reference){
+  if(!reference?.placements)return;
+  if(!confirm(`Save your list first if you want to keep it. Loading ${reference.label} will replace your tiers and ordering. Continue?`))return;
+  games.forEach((g,i)=>{const preset=reference.placements[g.id];Object.assign(placements[g.id],{
     tier:TIERS.includes(preset?.tier)?preset.tier:'?',order:Number.isFinite(preset?.order)?preset.order:i
   });});
-  search='';$('search').value='';draw();save();
+  search='';$('search').value='';applyRankingChanges();
 }
-async function importBackup(file){try{if(file.size>5000000)throw Error('JSON file exceeds the 5 MB limit.');const data=JSON.parse(await file.text());if(!data.placements||typeof data.placements!=='object'||Array.isArray(data.placements))throw Error('No placements found.');let count=0;for(const g of games){const value=data.placements[g.id];if(value&&TIERS.includes(value.tier)){Object.assign(placements[g.id],cleanPersonal(value,placements[g.id]));count++;}}if(!count)throw Error('No matching games found.');draw();save();}catch(error){alert('Could not load JSON: '+error.message);}finally{$('importFile').value='';}}
+async function importBackup(file){try{if(file.size>5000000)throw Error('JSON file exceeds the 5 MB limit.');const data=JSON.parse(await file.text());if(!data.placements||typeof data.placements!=='object'||Array.isArray(data.placements))throw Error('No placements found.');let count=0;for(const g of games){const value=data.placements[g.id];if(value&&TIERS.includes(value.tier)){Object.assign(placements[g.id],cleanPersonal(value,placements[g.id]));count++;}}if(!count)throw Error('No matching games found.');applyRankingChanges();}catch(error){alert('Could not load JSON: '+error.message);}finally{$('importFile').value='';}}
 
 function loadImage(src){return new Promise(resolve=>{const image=new Image();if(new URL(src,location.href).origin!==location.origin)image.crossOrigin='anonymous';image.onload=()=>resolve(image);image.onerror=()=>resolve(null);image.src=src;});}
 async function exportPNG(){const button=$('png');button.disabled=true;button.textContent='Rendering…';try{
@@ -490,6 +551,12 @@ async function init(){try{
   games=data.games.map(g=>({...g,searchName:g.name.toLowerCase()}));
   games.slice().sort((a,b)=>TITLE_ORDER.compare(a.name,b.name)).forEach((g,i)=>{g.alphabeticalOrder=i;});
   ownerPreset=data.presets?.miserable_duck||null;$('loadPreset').disabled=!ownerPreset?.placements;
+  roachPreset=data.presets?.roach_zone||null;$('loadRoachPreset').disabled=!roachPreset?.placements;
+  const compare = $('comparePreset');
+  compare.options[1].disabled = !ownerPreset?.placements;
+  compare.options[2].disabled = !roachPreset?.placements;
+  compare.disabled = compare.options[1].disabled && compare.options[2].disabled;
+  compare.value = '';
   localOwner = 'ownerSave' in data;
   ownerRevision = data.ownerSave?.revision ?? null;
   const browserSave = ownerRevision === null ? readBrowserSave(STORAGE_KEY) : null;
@@ -507,7 +574,13 @@ async function init(){try{
 }catch(error){notify(location.protocol === 'file:' ? 'Serve the site over HTTP to load the game data.' : error.message);}}
 $('search').addEventListener('input',e=>{search=e.target.value.trim().toLowerCase();if(!searchFrame)searchFrame=requestAnimationFrame(()=>{searchFrame=0;draw();});});
 $('csv').onclick=exportCSV;$('json').onclick=exportJSON;$('png').onclick=exportPNG;$('reset').onclick=resetList;
-$('loadPreset').onclick=loadOwnerRankings;
+$('loadPreset').onclick=()=>loadRankings(ownerPreset);
+$('loadRoachPreset').onclick=()=>loadRankings(roachPreset);
+$('comparePreset').onchange=event=>{
+  const value = event.target.value;
+  comparisonPreset = value === 'miserable_duck' ? ownerPreset : value === 'roach_zone' ? roachPreset : null;
+  refreshComparison();
+};
 $('showScoreBadges').onchange=e=>{showScoreBadges=e.target.checked;document.body.classList.toggle('hide-score-badges',!showScoreBadges);persistBrowser();};
 $('import').onclick=()=>$('importFile').click();$('importFile').onchange=e=>{if(e.target.files[0])importBackup(e.target.files[0]);};
 $('modalClose').onclick=closeModal;$('modalSave').onclick=saveModal;
