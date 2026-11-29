@@ -95,6 +95,7 @@ const THOUSANDS = new Intl.NumberFormat('en-US', {maximumFractionDigits:1});
 const TITLE_ORDER = new Intl.Collator('en', {sensitivity:'base', numeric:true});
 const STORAGE_KEY = 'incremental-tierlist:v3';
 const OWNER_PREFERENCES_KEY = STORAGE_KEY + ':owner-preferences';
+const LOADED_PRESET_KEY = STORAGE_KEY + ':loaded-preset';
 const $ = id => document.getElementById(id);
 const byId = new Map(), tiles = new Map(), lanes = new Map();
 let games = [], placements = {}, groups = new Map(), search = '', selected = null;
@@ -104,6 +105,10 @@ let localOwner = false, ownerRevision = null;
 let pendingOwnerSave = false, savingOwner = false, ownerSaveConflict = false;
 let showScoreBadges = false;
 let unrankedMinimized = false, ownerPreset = null, roachPreset = null;
+let loadedPreset = '';
+try {
+  loadedPreset = sessionStorage.getItem(LOADED_PRESET_KEY) || '';
+} catch {}
 let comparisonPreset = null;
 const comparisonBadges = new WeakMap();
 const COMPARISON_STATES = {
@@ -196,6 +201,7 @@ async function saveOwner() {
   }
 }
 function save() {
+  if (loadedPreset && !matchingLoadedPreset()) rememberLoadedPreset('');
   if (!localOwner) return persistBrowser();
   pendingOwnerSave = true;
   window.addEventListener('beforeunload', warnUnsaved);
@@ -519,12 +525,29 @@ function applyRankingChanges() {
   save();
 }
 function resetList(){if(!confirm('Save your list first if you want to keep it. Reset will unrank every game and clear your notes and played markers. Continue?'))return;games.forEach((g,i)=>Object.assign(placements[g.id],{tier:'?',order:i,played:false,note:''}));search='';$('search').value='';applyRankingChanges();}
-function loadRankings(reference){
+function rememberLoadedPreset(key) {
+  loadedPreset = key;
+  try {
+    if (key) sessionStorage.setItem(LOADED_PRESET_KEY, key);
+    else sessionStorage.removeItem(LOADED_PRESET_KEY);
+  } catch {}
+}
+function matchingLoadedPreset() {
+  const preset = loadedPreset === 'duck' ? ownerPreset : loadedPreset === 'roach' ? roachPreset : null;
+  if (!preset?.placements) return false;
+  return games.every(({id}) => {
+    const expected = preset.placements[id];
+    const tier = expected?.tier ?? '?';
+    return placements[id].tier === tier && (tier === '?' || placements[id].order === expected.order);
+  });
+}
+function loadRankings(reference, key){
   if(!reference?.placements)return;
   if(!confirm(`Save your list first if you want to keep it. Loading ${reference.label} will replace your tiers and ordering. Continue?`))return;
   games.forEach((g,i)=>{const preset=reference.placements[g.id];Object.assign(placements[g.id],{
     tier:TIERS.includes(preset?.tier)?preset.tier:'?',order:Number.isFinite(preset?.order)?preset.order:i
   });});
+  rememberLoadedPreset(key);
   search='';$('search').value='';applyRankingChanges();
 }
 async function importBackup(file){try{if(file.size>5000000)throw Error('JSON file exceeds the 5 MB limit.');const data=JSON.parse(await file.text());if(!data.placements||typeof data.placements!=='object'||Array.isArray(data.placements))throw Error('No placements found.');let count=0;for(const g of games){const value=data.placements[g.id];if(value&&TIERS.includes(value.tier)){Object.assign(placements[g.id],cleanPersonal(value,placements[g.id]));count++;}}if(!count)throw Error('No matching games found.');applyRankingChanges();}catch(error){alert('Could not load JSON: '+error.message);}finally{$('importFile').value='';}}
@@ -546,7 +569,9 @@ async function exportPNG(){const button=$('png');button.disabled=true;button.tex
   const lists=RANKED_TIERS.map(t=>ordered(t)),heights=lists.map(list=>Math.max(110,Math.ceil(list.length/cols)*(ch+gap)+pad*2));
   const canvas=document.createElement('canvas');canvas.width=width;canvas.height=heights.reduce((a,b)=>a+b,0)+115;const ctx=canvas.getContext('2d');
   const rankedCount=lists.reduce((count,list)=>count+list.length,0);
-  ctx.fillStyle='#0f111a';ctx.fillRect(0,0,width,canvas.height);ctx.fillStyle='#f5f3ff';ctx.font='bold 40px system-ui';ctx.fillText('INCREMENTAL GAMES — MY TIER LIST',30,55);ctx.font='19px system-ui';ctx.fillText(`${rankedCount} ranked games · ${new Date().toLocaleDateString()}`,32,86);
+  const title = matchingLoadedPreset() ?
+    (loadedPreset === 'duck' ? "Miserable Duck's Tier List" : "The Roach Zone's Tier List") : 'My Tier List';
+  ctx.fillStyle='#0f111a';ctx.fillRect(0,0,width,canvas.height);ctx.fillStyle='#f5f3ff';ctx.font='bold 40px system-ui';ctx.fillText(`Incremental Games - ${title}`,30,55);ctx.font='19px system-ui';ctx.fillText(`${rankedCount} ranked games · ${new Date().toLocaleDateString()}`,32,86);
   if (reference) {
     ctx.textAlign = 'right';
     ctx.fillText(`Compared with ${reference.label}`, width-30, 86);
@@ -631,8 +656,8 @@ async function init(){try{
 }catch(error){notify(location.protocol === 'file:' ? 'Serve the site over HTTP to load the game data.' : error.message);}}
 $('search').addEventListener('input',e=>{search=e.target.value.trim().toLowerCase();if(!searchFrame)searchFrame=requestAnimationFrame(()=>{searchFrame=0;draw();});});
 $('csv').onclick=exportCSV;$('json').onclick=exportJSON;$('png').onclick=exportPNG;$('reset').onclick=resetList;
-$('loadPreset').onclick=()=>loadRankings(ownerPreset);
-$('loadRoachPreset').onclick=()=>loadRankings(roachPreset);
+$('loadPreset').onclick=()=>loadRankings(ownerPreset,'duck');
+$('loadRoachPreset').onclick=()=>loadRankings(roachPreset,'roach');
 $('comparePreset').onchange=event=>{
   const value = event.target.value;
   comparisonPreset = value === 'miserable_duck' ? ownerPreset : value === 'roach_zone' ? roachPreset : null;
