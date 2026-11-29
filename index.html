@@ -26,9 +26,10 @@ input,textarea{background:#161927;color:white;border:1px solid #49516b;border-ra
 .compare-control{display:flex;align-items:center;gap:6px;font-size:12px;white-space:nowrap}
 .compare-control select{font:inherit;color:inherit;background:#272c3e;border:1px solid #46506b;border-radius:8px;padding:7px}
 .compare-control select:focus-visible{outline:2px solid #baadff;outline-offset:3px}
-.tile[data-comparison=agree]{--comparison-color:#6ded9e;--comparison-background:#123623}
-.tile[data-comparison=higher]{--comparison-color:#9dd8ff;--comparison-background:#112c48}
-.tile[data-comparison=lower]{--comparison-color:#ff8a91;--comparison-background:#4a1920}
+:root{--compare-agree-color:#6ded9e;--compare-agree-bg:#123623;--compare-higher-color:#9dd8ff;--compare-higher-bg:#112c48;--compare-lower-color:#ff8a91;--compare-lower-bg:#4a1920}
+.tile[data-comparison=agree]{--comparison-color:var(--compare-agree-color);--comparison-background:var(--compare-agree-bg)}
+.tile[data-comparison=higher]{--comparison-color:var(--compare-higher-color);--comparison-background:var(--compare-higher-bg)}
+.tile[data-comparison=lower]{--comparison-color:var(--compare-lower-color);--comparison-background:var(--compare-lower-bg)}
 .tile[data-comparison]::after{content:'';position:absolute;inset:0;border:2px solid var(--comparison-color);border-radius:6px;pointer-events:none}
 .comparison-badge{position:absolute;left:4px;bottom:24px;padding:1px 5px;border-radius:4px;background:var(--comparison-background);color:var(--comparison-color);font-size:19px;line-height:1.1;font-weight:800;white-space:nowrap}
 #board{display:grid;grid-template-columns:minmax(0,1fr) var(--unranked-width);align-items:start;gap:16px}.ranked-board{min-width:0}
@@ -44,22 +45,22 @@ input,textarea{background:#161927;color:white;border:1px solid #49516b;border-ra
 @media(max-width:640px){:root{--tile-width:clamp(76px,calc((100vw - 72px)/3),91px);--tile-height:82px}#board,#board.unranked-minimized{grid-template-columns:minmax(0,1fr)}.unranked-panel{position:static;width:var(--unranked-width);max-width:100%;justify-self:end;max-height:70dvh}.unranked-panel.minimized{width:90px}}
 </style>
 </head>
-<body>
+<body class="hide-score-badges">
 <header>
   <div class="head">
     <h1>Incremental Game Tier List</h1>
     <div class="actions">
       <input id="search" type="search" placeholder="Search games…" aria-label="Search games">
-      <label class="badge-toggle"><input id="showScoreBadges" type="checkbox" checked> Show score badges</label>
+      <label class="badge-toggle"><input id="showScoreBadges" type="checkbox"> Show score badges</label>
       <div class="ranking-actions">
         <button id="reset" class="red">Reset List</button>
-        <button id="loadPreset" disabled>Load Miserabled Duck's Rankings</button>
+        <button id="loadPreset" disabled>Load Miserable Duck's Rankings</button>
         <button id="loadRoachPreset" disabled>Load The Roach Zone's Rankings</button>
       </div>
       <label class="compare-control">Compare My Ranking
         <select id="comparePreset" disabled>
           <option value="">Off</option>
-          <option value="miserable_duck">Miserabled Duck</option>
+          <option value="miserable_duck">Miserable Duck</option>
           <option value="roach_zone">The Roach Zone</option>
         </select>
       </label>
@@ -101,10 +102,15 @@ let drag = null, frame = 0, previousFrame = 0, suppressClickUntil = 0;
 let searchFrame = 0, returnFocus = null;
 let localOwner = false, ownerRevision = null;
 let pendingOwnerSave = false, savingOwner = false, ownerSaveConflict = false;
-let showScoreBadges = true;
+let showScoreBadges = false;
 let unrankedMinimized = false, ownerPreset = null, roachPreset = null;
 let comparisonPreset = null;
 const comparisonBadges = new WeakMap();
+const COMPARISON_STATES = {
+  agree: {symbol:'✓', description:'Same tier'},
+  higher: {symbol:'↑', description:'Preset ranks it higher'},
+  lower: {symbol:'↓', description:'Preset ranks it lower'}
+};
 const slot = document.createElement('div');
 slot.className = 'drop-slot';
 slot.setAttribute('aria-hidden', 'true');
@@ -257,13 +263,20 @@ function makeTile(game) {
   node.addEventListener('dragend', finishDrag);
   return node;
 }
+function tierComparison(id, tier, preset) {
+  const referenceTier = preset?.placements[id]?.tier;
+  if (tier === '?' || !referenceTier || referenceTier === '?') return null;
+  const difference = TIERS.indexOf(referenceTier) - TIERS.indexOf(tier);
+  const status = difference === 0 ? 'agree' : difference < 0 ? 'higher' : 'lower';
+  const {symbol, description} = COMPARISON_STATES[status];
+  return {status, text:`${symbol} ${referenceTier}`,
+    description:`${description}: your tier ${tier}, ${preset.label} tier ${referenceTier}`};
+}
 function updateComparison(id, node) {
   if (!node) return;
-  const tier = placements[id].tier;
-  const referenceTier = comparisonPreset?.placements[id]?.tier;
-  const comparable = tier !== '?' && referenceTier && referenceTier !== '?';
+  const comparison = tierComparison(id, placements[id].tier, comparisonPreset);
   let badge = comparisonBadges.get(node);
-  if (!comparable) {
+  if (!comparison) {
     if (badge && !badge.hidden) {
       badge.hidden = true;
       delete node.dataset.comparison;
@@ -277,16 +290,11 @@ function updateComparison(id, node) {
     comparisonBadges.set(node, badge);
     node.append(badge);
   }
-  const difference = TIERS.indexOf(referenceTier) - TIERS.indexOf(tier);
-  const status = difference === 0 ? 'agree' : difference < 0 ? 'higher' : 'lower';
-  const symbol = status === 'agree' ? '✓' : status === 'higher' ? '↑' : '↓';
-  const result = status === 'agree' ? 'Same tier' : status === 'higher' ? 'Preset ranks it higher' : 'Preset ranks it lower';
-  const description = `${result}: your tier ${tier}, ${comparisonPreset.label} tier ${referenceTier}`;
   badge.hidden = false;
-  badge.textContent = `${symbol} ${referenceTier}`;
-  badge.title = description;
-  node.dataset.comparison = status;
-  node.setAttribute('aria-label', `${byId.get(id).name}; ${description}; click to choose a tier`);
+  badge.textContent = comparison.text;
+  badge.title = comparison.description;
+  node.dataset.comparison = comparison.status;
+  node.setAttribute('aria-label', `${byId.get(id).name}; ${comparison.description}; click to choose a tier`);
 }
 function refreshComparison() {
   for (const [id, node] of tiles) updateComparison(id, node);
@@ -523,17 +531,66 @@ async function importBackup(file){try{if(file.size>5000000)throw Error('JSON fil
 
 function loadImage(src){return new Promise(resolve=>{const image=new Image();if(new URL(src,location.href).origin!==location.origin)image.crossOrigin='anonymous';image.onload=()=>resolve(image);image.onerror=()=>resolve(null);image.src=src;});}
 async function exportPNG(){const button=$('png');button.disabled=true;button.textContent='Rendering…';try{
+  const reference = comparisonPreset;
+  const comparisonColors = {};
+  if (reference) {
+    const theme = getComputedStyle(document.documentElement);
+    for (const status of Object.keys(COMPARISON_STATES)) {
+      comparisonColors[status] = {
+        color:theme.getPropertyValue(`--compare-${status}-color`).trim(),
+        background:theme.getPropertyValue(`--compare-${status}-bg`).trim()
+      };
+    }
+  }
   const width=2200,label=126,cw=126,ch=87,gap=8,pad=12,cols=Math.floor((width-label-pad*2)/(cw+gap));
   const lists=RANKED_TIERS.map(t=>ordered(t)),heights=lists.map(list=>Math.max(110,Math.ceil(list.length/cols)*(ch+gap)+pad*2));
   const canvas=document.createElement('canvas');canvas.width=width;canvas.height=heights.reduce((a,b)=>a+b,0)+115;const ctx=canvas.getContext('2d');
   const rankedCount=lists.reduce((count,list)=>count+list.length,0);
   ctx.fillStyle='#0f111a';ctx.fillRect(0,0,width,canvas.height);ctx.fillStyle='#f5f3ff';ctx.font='bold 40px system-ui';ctx.fillText('INCREMENTAL GAMES — MY TIER LIST',30,55);ctx.font='19px system-ui';ctx.fillText(`${rankedCount} ranked games · ${new Date().toLocaleDateString()}`,32,86);
+  if (reference) {
+    ctx.textAlign = 'right';
+    ctx.fillText(`Compared with ${reference.label}`, width-30, 86);
+    ctx.textAlign = 'left';
+  }
   let y=115;
   for(let k=0;k<RANKED_TIERS.length;k++){
     const tier=RANKED_TIERS[k],list=lists[k],height=heights[k];ctx.fillStyle='#181b28';ctx.fillRect(0,y,width,height-4);ctx.fillStyle=COLORS[tier];ctx.fillRect(0,y,label,height-4);ctx.fillStyle='#11131b';ctx.font='bold 49px system-ui';ctx.textAlign='center';ctx.fillText(tier,label/2,y+65);ctx.font='bold 22px system-ui';ctx.fillText(String(list.length),label/2,y+95);ctx.textAlign='left';
     for(let start=0;start<list.length;start+=16){
       const batch=list.slice(start,start+16),images=await Promise.all(batch.map(g=>loadImage(placements[g.id].cover)));
-      batch.forEach((g,offset)=>{const index=start+offset,x=label+pad+(index%cols)*(cw+gap),yy=y+pad+Math.floor(index/cols)*(ch+gap),image=images[offset];ctx.fillStyle='#2a2d41';ctx.fillRect(x,yy,cw,ch);if(image){const scale=Math.max(cw/image.width,ch/image.height),sw=cw/scale,sh=ch/scale;ctx.drawImage(image,(image.width-sw)/2,(image.height-sh)/2,sw,sh,x,yy,cw,ch);}ctx.fillStyle='#10111aee';ctx.fillRect(x,yy+ch-26,cw,26);ctx.font='bold 11px system-ui';ctx.fillStyle='white';let text=g.name;while(ctx.measureText(text).width>cw-8&&text.length>2)text=text.slice(0,-2);if(text!==g.name)text+='…';ctx.fillText(text,x+4,yy+ch-9);});
+      batch.forEach((game, offset) => {
+        const index = start + offset;
+        const x = label + pad + (index % cols) * (cw + gap);
+        const top = y + pad + Math.floor(index / cols) * (ch + gap);
+        const image = images[offset];
+        ctx.fillStyle = '#2a2d41';
+        ctx.fillRect(x, top, cw, ch);
+        if (image) {
+          const scale = Math.max(cw / image.width, ch / image.height);
+          const sw = cw / scale, sh = ch / scale;
+          ctx.drawImage(image, (image.width-sw)/2, (image.height-sh)/2, sw, sh, x, top, cw, ch);
+        }
+        ctx.fillStyle = '#10111aee';
+        ctx.fillRect(x, top+ch-26, cw, 26);
+        ctx.font = 'bold 11px system-ui';
+        ctx.fillStyle = 'white';
+        let title = game.name;
+        while (ctx.measureText(title).width > cw-8 && title.length > 2) title = title.slice(0,-2);
+        if (title !== game.name) title += '…';
+        ctx.fillText(title, x+4, top+ch-9);
+
+        const comparison = reference && tierComparison(game.id, tier, reference);
+        if (comparison) {
+          const {color, background} = comparisonColors[comparison.status];
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(x+1, top+1, cw-2, ch-2);
+          ctx.font = 'bold 19px system-ui';
+          ctx.fillStyle = background;
+          ctx.fillRect(x+4, top+ch-49, Math.ceil(ctx.measureText(comparison.text).width)+10, 22);
+          ctx.fillStyle = color;
+          ctx.fillText(comparison.text, x+9, top+ch-32);
+        }
+      });
     }
     y+=height;
   }
