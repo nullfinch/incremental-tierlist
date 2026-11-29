@@ -90,7 +90,7 @@ input,textarea{background:#161927;color:white;border:1px solid #49516b;border-ra
 <script>'use strict';
 const TIERS = ['SS', 'S', 'A', 'B', 'C', 'D', 'F', '?'];
 const RANKED_TIERS = TIERS.filter(t=>t!=='?');
-const COLORS = {SS:'#d1b8ff',S:'#ffb7a5',A:'#ffd09a',B:'#ffe3a0',C:'#fff2b0',D:'#bfe3ba',F:'#abc9e9','?':'#c8cbd2'};
+const COLORS = {SS:'#d1b8ff',S:'#abc9e9',A:'#b2efa9',B:'#b9cf8e',C:'#fff2b0',D:'#ffd09a',F:'#ffb7a5','?':'#c8cbd2'};
 const THOUSANDS = new Intl.NumberFormat('en-US', {maximumFractionDigits:1});
 const TITLE_ORDER = new Intl.Collator('en', {sensitivity:'base', numeric:true});
 const STORAGE_KEY = 'incremental-tierlist:v3';
